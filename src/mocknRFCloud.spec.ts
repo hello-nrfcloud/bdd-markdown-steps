@@ -1,10 +1,11 @@
 import {
+	PutItemCommand,
 	QueryCommand,
 	ScanCommand,
 	type DynamoDBClient,
 } from '@aws-sdk/client-dynamodb'
 import { GetParametersByPathCommand, type SSMClient } from '@aws-sdk/client-ssm'
-import { marshall } from '@aws-sdk/util-dynamodb'
+import { marshall, unmarshall } from '@aws-sdk/util-dynamodb'
 import { runFolder } from '@bifravst/bdd-markdown'
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -15,30 +16,38 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 const stackName = 'test-stack'
 const prefix = 'nrfcloud-api'
-const apiKey = 'elite-api-key'
+const organizationAuthToken = 'oat_18By8mEdkEj666666666666kIt9HwsMZ'
+const organizationSlug = 'nordic-semiconductor-asa123456'
+const projectSlug = 'hello-nrfcloud-com'
+const statePath = `${prefix}/v1/organizations/${organizationSlug}/projects/${projectSlug}/long-range/devices/some-device/state`
 
 const ssm = {
 	send: async (command: unknown) => {
 		assert.ok(command instanceof GetParametersByPathCommand)
-		const settingsPath = `/${stackName}/thirdParty`
+		const settingsPath = `/${stackName}/thirdParty/nordic`
+		assert.equal(command.input.Path, settingsPath)
 		return {
 			Parameters: Object.entries({
-				apiKey,
-				accountDeviceClientCert: 'cert',
-				accountDevicePrivateKey: 'key',
-				accountDeviceClientId: 'client-id',
-				mqttTopicPrefix: 'prod/elite/',
-				mqttEndpoint: 'mqtt.example.com',
+				organizationAuthToken,
+				organizationSlug,
+				projectSlug,
 			}).map(([property, Value]) => ({
-				Name: `${settingsPath}/elite/${property}`,
+				Name: `${settingsPath}/${property}`,
 				Value,
 			})),
 		}
 	},
 } as unknown as SSMClient
 
+const mockedResponses: Record<string, any>[] = []
+
 const db = {
 	send: async (command: unknown) => {
+		// there is this device shadow data for `some-device` in nRF Cloud
+		if (command instanceof PutItemCommand) {
+			mockedResponses.push(unmarshall(command.input.Item ?? {}))
+			return {}
+		}
 		// the nRF Cloud API should have been called with
 		if (command instanceof QueryCommand)
 			return {
@@ -52,30 +61,33 @@ const db = {
 					}),
 				],
 			}
-		// the shadow for `some-device` in the `elite` account has been requested
-		if (command instanceof ScanCommand)
+		// the shadow for `some-device` has been requested
+		if (command instanceof ScanCommand) {
+			assert.equal(
+				command.input.ExpressionAttributeValues?.[':path']?.S,
+				statePath,
+			)
+			assert.equal(
+				command.input.ExpressionAttributeValues?.[':method']?.S,
+				'GET',
+			)
 			return {
 				Items: [
 					marshall({
 						timestamp: new Date().toISOString(),
-						query: {
-							includeState: 'true',
-							includeStateMeta: 'true',
-							pageLimit: '100',
-							deviceIds: 'some-device',
-						},
 						headers: JSON.stringify({
-							authorization: `Bearer ${apiKey}`,
+							Authorization: `Bearer ${organizationAuthToken}`,
 						}),
 					}),
 				],
 			}
+		}
 		throw new Error(`Unexpected command: ${command?.constructor.name}`)
 	},
 } as unknown as DynamoDBClient
 
 void describe('nRF Cloud API mock', () => {
-	void it('should match request header names case-insensitively', async () => {
+	void it('should run the nRF Cloud API mock steps', async () => {
 		const runner = await runFolder({
 			folder: path.join(__dirname, 'test-data', 'mocknRFCloud'),
 			name: 'nRF Cloud API mock',
@@ -92,5 +104,22 @@ void describe('nRF Cloud API mock', () => {
 		)
 		const result = await runner.run({})
 		assert.equal(result.ok, true)
+
+		assert.equal(mockedResponses.length, 1)
+		const [shadowResponse] = mockedResponses
+		assert.equal(shadowResponse?.methodPathQuery, `GET ${statePath}`)
+		assert.equal(shadowResponse?.statusCode, 200)
+		assert.equal(shadowResponse?.keep, true)
+		assert.equal(shadowResponse?.queryParams, undefined)
+		const [headers, body] = (shadowResponse?.body as string).split('\n\n')
+		assert.equal(headers, 'Content-Type: application/json')
+		assert.deepEqual(JSON.parse(body ?? ''), {
+			reported: { dev: { v: { imei: '352656100248049' } } },
+			desired: {},
+			metadata: {
+				reported: { dev: { v: { imei: { timestamp: 1716801888 } } } },
+			},
+			version: 42,
+		})
 	})
 })

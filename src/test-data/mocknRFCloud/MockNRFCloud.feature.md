@@ -1,5 +1,20 @@
 # nRF Cloud API mock steps
 
+## Mock the device state
+
+Given there is this device shadow data for `some-device` in nRF Cloud
+
+```json
+{
+  "reported": { "dev": { "v": { "imei": "352656100248049" } } },
+  "desired": {},
+  "metadata": {
+    "reported": { "dev": { "v": { "imei": { "timestamp": 1716801888 } } } }
+  },
+  "version": 42
+}
+```
+
 ## Header names of requests are matched case-insensitively
 
 Then the nRF Cloud API should have been called with
@@ -14,4 +29,4 @@ x-request-id: 42
 
 ## The Authorization header is matched case-insensitively
 
-Then the shadow for `some-device` in the `elite` account has been requested
+Then the shadow for `some-device` has been requested

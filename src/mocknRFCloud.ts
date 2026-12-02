@@ -43,7 +43,6 @@ export const steps = ({
 		projectAPISettings ??= getProjectAPISettings({
 			ssm,
 			stackName,
-			account: 'nordic',
 		})().catch((error: unknown) => {
 			// Do not cache failures, so the settings are read again
 			projectAPISettings = undefined

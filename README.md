@@ -41,7 +41,6 @@ runner.addStepRunners(
     ssm, // SSMClient
     stackName,
     prefix: "api.nrfcloud.com",
-    account: "nordic", // optional, defaults to 'nordic'
   }),
 );
 ```
@@ -49,7 +48,7 @@ runner.addStepRunners(
 The organization auth token, the organization slug and the project slug are read
 from SSM using `getProjectAPISettings()` from
 [`@hello.nrfcloud.com/nrfcloud-api-helpers`](https://github.com/hello-nrfcloud/nrfcloud-api-helpers)
-(`/<stackName>/thirdParty/<account>/{organizationAuthToken,organizationSlug,projectSlug}`).
+(`/<stackName>/thirdParty/nordic/{organizationAuthToken,organizationSlug,projectSlug}`).
 
 ### `there is this device shadow data for <deviceId> in nRF Cloud`
 

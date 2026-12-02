@@ -29,7 +29,6 @@ export const steps = ({
 	ssm,
 	stackName,
 	prefix,
-	account,
 }: {
 	db: DynamoDBClient
 	responsesTableName: string
@@ -37,12 +36,6 @@ export const steps = ({
 	ssm: SSMClient
 	stackName: string
 	prefix: string
-	/**
-	 * The name of the nRF Cloud account in the SSM settings
-	 *
-	 * @default 'nordic'
-	 */
-	account?: string
 }): StepRunner<Record<string, any>>[] => {
 	let projectAPISettings:
 		ReturnType<ReturnType<typeof getProjectAPISettings>> | undefined = undefined
@@ -50,7 +43,7 @@ export const steps = ({
 		projectAPISettings ??= getProjectAPISettings({
 			ssm,
 			stackName,
-			account: account ?? 'nordic',
+			account: 'nordic',
 		})().catch((error: unknown) => {
 			// Do not cache failures, so the settings are read again
 			projectAPISettings = undefined

@@ -15,11 +15,8 @@ import {
 import { parseMockRequest } from '@bifravst/http-api-mock/parseMockRequest'
 import { parseMockResponse } from '@bifravst/http-api-mock/parseMockResponse'
 import { registerResponse } from '@bifravst/http-api-mock/responses'
-import {
-	sortQuery,
-	sortQueryString,
-} from '@bifravst/http-api-mock/sortQueryString'
-import { getAllAccountsSettings } from '@hello.nrfcloud.com/nrfcloud-api-helpers/settings'
+import { sortQueryString } from '@bifravst/http-api-mock/sortQueryString'
+import { getProjectAPISettings } from '@hello.nrfcloud.com/nrfcloud-api-helpers/settings'
 import { Type } from '@sinclair/typebox'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -32,6 +29,7 @@ export const steps = ({
 	ssm,
 	stackName,
 	prefix,
+	account,
 }: {
 	db: DynamoDBClient
 	responsesTableName: string
@@ -39,7 +37,35 @@ export const steps = ({
 	ssm: SSMClient
 	stackName: string
 	prefix: string
+	/**
+	 * The name of the nRF Cloud account in the SSM settings
+	 *
+	 * @default 'nordic'
+	 */
+	account?: string
 }): StepRunner<Record<string, any>>[] => {
+	let projectAPISettings:
+		ReturnType<ReturnType<typeof getProjectAPISettings>> | undefined = undefined
+	const getSettings = async () => {
+		projectAPISettings ??= getProjectAPISettings({
+			ssm,
+			stackName,
+			account: account ?? 'nordic',
+		})().catch((error: unknown) => {
+			// Do not cache failures, so the settings are read again
+			projectAPISettings = undefined
+			throw error
+		})
+		return projectAPISettings
+	}
+	/**
+	 * The path of the project-scoped device state API, without the leading slash
+	 */
+	const deviceStatePath = async (deviceId: string) => {
+		const { organizationSlug, projectSlug } = await getSettings()
+		return `${prefix}/v1/organizations/${organizationSlug}/projects/${projectSlug}/long-range/devices/${deviceId}/state`
+	}
+
 	const mockShadowData = regExpMatchedStep(
 		{
 			regExp:
@@ -51,14 +77,7 @@ export const steps = ({
 		async ({ match: { deviceId }, log: { progress }, step }) => {
 			const data = codeBlockOrThrow(step).code
 
-			const query = new URLSearchParams({
-				includeState: 'true',
-				includeStateMeta: 'true',
-				pageLimit: '100',
-				deviceIds: deviceId,
-			})
-
-			const methodPathQuery = `GET ${prefix}/v1/devices?${sortQuery(query)}`
+			const methodPathQuery = `GET ${await deviceStatePath(deviceId)}`
 			progress(`Mock http url: ${methodPathQuery}`)
 			await db.send(
 				new PutItemCommand({
@@ -69,10 +88,6 @@ export const steps = ({
 						timestamp: new Date().toISOString(),
 						statusCode: 200,
 						body: [`Content-Type: application/json`, ``, data].join('\n'),
-						queryParams: {
-							...Object.fromEntries(query),
-							deviceIds: `/\\b${deviceId}\\b/`, // Check using RegEx
-						},
 						ttl: Math.round(Date.now() / 1000) + 5 * 60,
 						keep: true,
 					}),
@@ -196,33 +211,17 @@ export const steps = ({
 		},
 	}
 
-	const checkAPIKeyRequest = regExpMatchedStep(
+	const checkShadowRequest = regExpMatchedStep(
 		{
-			regExp:
-				/^the shadow for `(?<deviceId>[^`]+)` in the `(?<account>[^`]+)` account has been requested$/,
+			regExp: /^the shadow for `(?<deviceId>[^`]+)` has been requested$/,
 			schema: Type.Object({
 				deviceId: Type.String(),
-				account: Type.String(),
 			}),
 		},
-		async ({ match: { deviceId, account }, log: { progress } }) => {
-			const allNRFCloudSettings = await getAllAccountsSettings({
-				ssm,
-				stackName,
-			})
-			const allAccountsAPKeys = Object.entries(allNRFCloudSettings).reduce(
-				(result, [account, settings]) => {
-					return {
-						...result,
-						[account]: settings.apiKey,
-					}
-				},
-				{} as Record<string, string>,
-			)
-			const expectedAPIKey = allAccountsAPKeys[account]
-			if (expectedAPIKey === undefined) throw new Error('Cannot find API key')
+		async ({ match: { deviceId }, log: { progress } }) => {
+			const { organizationAuthToken } = await getSettings()
+			const path = await deviceStatePath(deviceId)
 
-			// We need to use scan here because the query string parameter deviceId may include more deviceIDs than just the one we are looking for.
 			const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000)
 			const scanRequests = async (attempt: number) => {
 				const result = await db.send(
@@ -233,16 +232,15 @@ export const steps = ({
 						ExpressionAttributeNames: {
 							'#method': 'method',
 							'#path': 'path',
-							'#query': 'query',
 							'#headers': 'headers',
 							'#timestamp': 'timestamp',
 						},
 						ExpressionAttributeValues: {
 							':method': { S: 'GET' },
-							':path': { S: `${prefix}/v1/devices` },
+							':path': { S: path },
 							':timestamp': { S: fiveMinutesAgo.toISOString() },
 						},
-						ProjectionExpression: '#timestamp, #query, #headers',
+						ProjectionExpression: '#timestamp, #headers',
 					}),
 				)
 
@@ -251,27 +249,17 @@ export const steps = ({
 						(item) =>
 							unmarshall(item) as {
 								timestamp: string
-								query?: Record<string, any>
 								headers: string
 							},
 					)
-					.find(({ query, headers }) => {
+					.find(({ headers }) => {
 						try {
-							assert.partialDeepStrictEqual(query ?? {}, {
-								includeState: 'true',
-								includeStateMeta: 'true',
-								pageLimit: '100',
-							})
-							assert.ok(
-								(query ?? {})?.deviceIds?.includes(deviceId) === true,
-								`Device ID ${deviceId} is not included in query`,
-							)
 							progress('headers', headers)
 							assert.ok(
 								new Headers(JSON.parse(headers) ?? {})
 									.get('authorization')
-									?.includes(expectedAPIKey) === true,
-								`Authorization header does not include expected API key`,
+									?.includes(organizationAuthToken) === true,
+								`Authorization header does not include the organization auth token`,
 							)
 							return true
 						} catch {
@@ -284,7 +272,9 @@ export const steps = ({
 					JSON.stringify(resultObj, null, 2),
 				)
 				if (resultObj === undefined)
-					throw new Error(`Waiting for request with ${expectedAPIKey} API key`)
+					throw new Error(
+						`Waiting for request to ${path} with the organization auth token`,
+					)
 			}
 
 			await pRetry(scanRequests, {
@@ -295,5 +285,5 @@ export const steps = ({
 		},
 	)
 
-	return [mockShadowData, expectRequest, queueResponse, checkAPIKeyRequest]
+	return [mockShadowData, expectRequest, queueResponse, checkShadowRequest]
 }

@@ -43,7 +43,7 @@
     "commitlint": "21.3.0",
     "husky": "9.1.7",
     "lint-staged": "17.6.3",
-    "nock": "15.0.6",
+    "nock": "15.0.7",
     "typescript": "npm:@typescript/typescript6@6.0.2"
   },
   "lint-staged": {

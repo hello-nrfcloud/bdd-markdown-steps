@@ -1,4 +1,4 @@
-import { ScanCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import type { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { marshall } from '@aws-sdk/util-dynamodb'
 import { runFolder } from '@bifravst/bdd-markdown'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ void describe('HTTP API Mock', () => {
 	void it('should match request header names case-insensitively', async () => {
 		const db = {
 			send: async (command: unknown) => {
-				assert.ok(command instanceof ScanCommand)
+				assert.equal((command as object).constructor.name, 'ScanCommand')
 				return {
 					Items: [
 						marshall({
